@@ -9,10 +9,10 @@ venv/
 *.log
 
 # Data files (如果不想上传数据文件)
-*.csv
 *.xlsx
 *.zip
 Data/
+data/
 
 # IDE
 .vscode/
