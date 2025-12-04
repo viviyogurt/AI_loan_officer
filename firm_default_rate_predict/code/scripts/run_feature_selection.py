@@ -228,6 +228,26 @@ def merge_features_with_target(features_df, target_df, data_dict):
     loans = loans[meta_cols].copy()
     loans['loansum_vch'] = loans['loansum_vch'].fillna(loans['loansum'])
     loans['_loan_order'] = np.arange(len(loans))
+
+    # ---------- Remove loan-level columns from engineered feature panel ----------
+    features_df = features_df.copy()
+    loan_level_cols = {
+        'default',
+        'baserate', 'floatrange', 'loansum', 'loansum_vch',
+        'loan_term_days', 'repayway', 'guarform', 'guarway',
+        'loantyp1', 'loantyp2', 'loan_amount',
+        'loan_interest_rate', 'annual_interest_expense',
+        'new_loan_interest', 'total_interest_expense',
+        'interest_coverage_capacity'
+    }
+    drop_from_features = [col for col in features_df.columns if col in loan_level_cols]
+    if drop_from_features:
+        logger.info(
+            "Removing %d loan-level columns from engineered features before merge: %s",
+            len(drop_from_features),
+            drop_from_features[:10]
+        )
+        features_df = features_df.drop(columns=drop_from_features, errors='ignore')
     
     # ---------- Merge time-series engineered features ----------
     if 'repdate' in features_df.columns:
@@ -751,7 +771,12 @@ def main():
         preprocessing_report_path = config.PREPROCESSING_REPORTS_DIR / f"preprocessing_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.txt"
         preprocessor.generate_report(output_path=preprocessing_report_path)
         logger.info(f"Preprocessing report saved to: {preprocessing_report_path}")
-        logger.info(f"After preprocessing: {X_preprocessed.shape[1]} features (removed {X.shape[1] - X_preprocessed.shape[1]} columns)")
+        removed_cols = set(X.columns) - set(X_preprocessed.columns)
+        added_cols = set(X_preprocessed.columns) - set(X.columns)
+        logger.info(
+            f"After preprocessing: {X_preprocessed.shape[1]} features "
+            f"(removed {len(removed_cols)}, added {len(added_cols)})"
+        )
         
         # Step 8: Run Feature Selection (Focus on missing value and statistical regression)
         # Note: Feature selection will standardize features internally for regression

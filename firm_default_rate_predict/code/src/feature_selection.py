@@ -719,6 +719,12 @@ def statistical_regression_selection(X, y, feature_categories=None, top_k=None, 
     logger.info("=" * 80)
     logger.info("Analyzing features by category groups...")
     
+    total_features = X.columns.tolist()
+    if len(X) > 0:
+        missing_pct_map = ((X.isnull().sum() / len(X)) * 100).round(2).to_dict()
+    else:
+        missing_pct_map = {feat: np.nan for feat in total_features}
+    
     # Prepare data - handle infinite values and extreme outliers
     X_numeric = X.select_dtypes(include=[np.number]).copy()
     
@@ -800,18 +806,24 @@ def statistical_regression_selection(X, y, feature_categories=None, top_k=None, 
     X_numeric = X_numeric[valid_features]
     logger.info(f"After cleaning: {len(valid_features)} valid features (removed {len(X.select_dtypes(include=[np.number]).columns) - len(valid_features)} features)")
     
-    # If no categories provided, infer from feature name prefixes
+    # Build category lookup for grouping and reporting
     if feature_categories is None:
-        feature_categories = infer_feature_categories(X_numeric.columns.tolist())
+        category_lookup_full = infer_feature_categories(total_features)
+    else:
+        category_lookup_full = dict(feature_categories)
+    regression_feature_categories = {
+        feat: category_lookup_full.get(feat, 'Other') for feat in X_numeric.columns
+    }
     
     selected_features = []
     group_results = {}  # Store detailed results for each group
     domain_violation_summary = []
+    regression_summary_map = {}
     
     # Group features by category
     category_features = {}
     for feature in X_numeric.columns:
-        category = feature_categories.get(feature, 'Other')
+        category = regression_feature_categories.get(feature, 'Other')
         if category not in category_features:
             category_features[category] = []
         category_features[category].append(feature)
@@ -946,6 +958,19 @@ def statistical_regression_selection(X, y, feature_categories=None, top_k=None, 
             coef_df = pd.DataFrame(results_list)
             coef_df = coef_df.sort_values('abs_z_stat', ascending=False)
             
+            for _, summary_row in coef_df.iterrows():
+                feature_name = summary_row['feature']
+                regression_summary_map[feature_name] = {
+                    'feature': feature_name,
+                    'category': category,
+                    'missing_pct': float(missing_pct_map.get(feature_name, np.nan)),
+                    'pred_direction': summary_row['expected_direction'],
+                    'coefficient': summary_row['coefficient'],
+                    'z_stat': summary_row['z_statistic'],
+                    'economic': summary_row['economic_sense'],
+                    'significant': 'YES' if summary_row['is_significant'] else 'NO'
+                }
+            
             domain_enforced = not config.ALLOW_SIGN_EXCEPTIONS
             domain_violations = coef_df[
                 (coef_df['expected_direction'].isin(['positive', 'negative'])) &
@@ -1048,9 +1073,40 @@ def statistical_regression_selection(X, y, feature_categories=None, top_k=None, 
         else:
             logger.info("Domain filter enforced (ALLOW_SIGN_EXCEPTIONS=False). Violating features were excluded from selection.")
     
+    # Build unified summary (covers features excluded from regression too)
+    for feature in total_features:
+        if feature not in regression_summary_map:
+            regression_summary_map[feature] = {
+                'feature': feature,
+                'category': category_lookup_full.get(feature, 'Other'),
+                'missing_pct': float(missing_pct_map.get(feature, np.nan)),
+                'pred_direction': _get_expected_direction(feature),
+                'coefficient': np.nan,
+                'z_stat': np.nan,
+                'economic': 'NOT_EVALUATED',
+                'significant': 'NO'
+            }
+    
+    summary_df = pd.DataFrame(list(regression_summary_map.values()))
+    summary_df['missing_pct'] = summary_df['missing_pct'].round(2)
+    summary_df = summary_df.sort_values('feature').reset_index(drop=True)
+    summary_cols = [
+        'feature', 'category', 'missing_pct', 'pred_direction',
+        'coefficient', 'z_stat', 'economic', 'significant'
+    ]
+    summary_df = summary_df[summary_cols]
+    
+    feature_analysis_dir = config.REPORTS_DIR / 'feature_analysis'
+    feature_analysis_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = feature_analysis_dir / f"feature_analysis_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    summary_df.to_csv(summary_path, index=False, encoding='utf-8')
+    logger.info(f"Feature analysis summary saved to: {summary_path}")
+    
     # Store detailed results if requested
     if detailed_results is not None:
         detailed_results.update(group_results)
+        detailed_results['regression_summary'] = summary_df
+        detailed_results['regression_summary_path'] = str(summary_path)
     
     logger.info("\n" + "=" * 80)
     logger.info(f"SELECTION SUMMARY")

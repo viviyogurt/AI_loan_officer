@@ -161,6 +161,8 @@ class DataPreprocessor:
         logger.info("DATA PREPROCESSING PIPELINE")
         logger.info("=" * 80)
         
+        original_cols = list(X.columns)
+        original_set = set(original_cols)
         X_processed = X.copy()
         y_processed = y.copy() if y is not None else None
         
@@ -198,9 +200,14 @@ class DataPreprocessor:
         logger.info("\n" + "=" * 80)
         logger.info("DATA PREPROCESSING COMPLETED")
         logger.info("=" * 80)
+        final_cols = list(X_processed.columns)
+        final_set = set(final_cols)
+        removed_cols = original_set - final_set
+        added_cols = final_set - original_set
         logger.info(f"Original shape: {X.shape}")
         logger.info(f"Processed shape: {X_processed.shape}")
-        logger.info(f"Columns removed: {len(X.columns) - len(X_processed.columns)}")
+        logger.info(f"Columns removed: {len(removed_cols)}")
+        logger.info(f"Columns added: {len(added_cols)}")
         
         return X_processed, y_processed
     
@@ -628,18 +635,28 @@ class DataPreprocessor:
             'duplicate_with_target': None
         }
         
-        # Check duplicates in X
-        duplicates = X.duplicated(keep=False)
+        id_columns = {'contno', 'clicode', 'default', 'loan_id', 'client_id', 'target'}
+        drop_cols = [col for col in id_columns if col in X.columns]
+        feature_only = X.drop(columns=drop_cols, errors='ignore')
+        if feature_only.shape[1] == 0:
+            logger.info("No feature columns available for duplicate check; skipping.")
+            return stats
+        
+        # Check duplicates in X (feature columns only)
+        duplicates = feature_only.duplicated(keep=False)
         duplicate_count = duplicates.sum()
         stats['total_duplicates'] = int(duplicate_count)
-        stats['duplicate_indices'] = X[duplicates].index.tolist()
+        stats['duplicate_indices'] = feature_only[duplicates].index.tolist()
         
         if duplicate_count > 0:
-            logger.warning(f"Found {duplicate_count} duplicate rows")
+            logger.info(
+                "Found %d duplicate feature rows (identifier columns excluded; contno uniqueness is enforced upstream)",
+                duplicate_count
+            )
             
             # If target is provided, check duplicates with same target
             if y is not None:
-                Xy = pd.concat([X, y.rename('target')], axis=1)
+                Xy = pd.concat([feature_only, y.rename('target')], axis=1)
                 duplicates_with_target = Xy.duplicated(keep=False)
                 duplicate_with_target_count = duplicates_with_target.sum()
                 stats['duplicate_with_target'] = {
